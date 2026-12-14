@@ -1,0 +1,196 @@
+// TableTap server: zero dependencies (Node 18+). Run: STAFF_PIN=4821 node server.js
+const http = require('http');
+const fs = require('fs');
+const path = require('path');
+
+const PORT = process.env.PORT || 3000;
+const PIN = String(process.env.STAFF_PIN || '1234');
+const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, 'data');
+const DATA_FILE = path.join(DATA_DIR, 'state.json');
+const TAX = 0.05;
+const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+
+// ---------- state ----------
+function seed() {
+  const m = (id, name, desc, price, cat, emoji) => ({ id, name, desc, price, cat, emoji, on: true });
+  return {
+    menu: [
+      m('burger', 'Beef Burger', 'Smash patty, cheddar', 890, 'Mains', '🍔'),
+      m('karahi', 'Chicken Karahi', 'Half portion', 1450, 'Mains', '🍛'),
+      m('biryani', 'Biryani', 'Slow-cooked, raita on the side', 780, 'Mains', '🍚'),
+      m('pizza', 'Pizza Fajita', 'Thin crust, 10 inch', 1190, 'Mains', '🍕'),
+      m('seekh', 'Seekh Roll', 'Chutney, crisp onions', 590, 'Rolls', '🌯'),
+      m('paratha', 'Chicken Paratha Roll', 'Garlic mayo, pickled chilli', 540, 'Rolls', '🥙'),
+      m('lemonade', 'Mint Lemonade', 'Fresh and chilled', 290, 'Drinks', '🍹'),
+      m('lassi', 'Sweet Lassi', 'Thick, served cold', 320, 'Drinks', '🥛'),
+      m('cooler', 'Peach Cooler', 'Iced tea, peach, lime', 260, 'Drinks', '🧃'),
+      m('jamun', 'Gulab Jamun', 'Two pieces, warm', 350, 'Sweet', '🍮'),
+    ],
+    orders: [], calls: [], pays: [], reviews: [],
+    settings: { name: 'My Restaurant', wifiName: 'Guest_Dining', wifiPass: 'welcome2table', googleUrl: '', staff: 5, tables: 10 },
+    nextOrder: 1,
+  };
+}
+let S;
+try { S = JSON.parse(fs.readFileSync(DATA_FILE, 'utf8')); } catch { S = seed(); }
+let saveTimer = null;
+function save() {
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(() => {
+    try {
+      fs.mkdirSync(DATA_DIR, { recursive: true });
+      fs.writeFileSync(DATA_FILE + '.tmp', JSON.stringify(S));
+      fs.renameSync(DATA_FILE + '.tmp', DATA_FILE);
+    } catch (e) { console.error('save failed', e.message); }
+  }, 150);
+}
+
+// ---------- views ----------
+function viewFor(staff, table) {
+  const st = S.settings;
+  if (staff) return { role: 'staff', ...S };
+  const pub = { name: st.name, wifiName: st.wifiName, wifiPass: st.wifiPass, googleUrl: st.googleUrl, tables: st.tables };
+  return {
+    role: 'guest', menu: S.menu, settings: pub,
+    orders: S.orders.filter(o => o.table === table),
+    calls: S.calls.filter(c => c.table === table),
+    pays: S.pays.filter(p => p.table === table),
+    reviews: [],
+  };
+}
+
+// ---------- actions ----------
+const clampTable = t => { t = parseInt(t, 10); return t >= 1 && t <= S.settings.tables ? t : null; };
+const str = (v, n) => String(v == null ? '' : v).slice(0, n);
+const billFor = t => {
+  const sub = S.orders.filter(o => o.table === t && !o.paid).reduce((a, o) => a + o.items.reduce((x, i) => x + i.qty * i.price, 0), 0);
+  return sub + Math.round(sub * TAX);
+};
+const GUEST = new Set(['place', 'call', 'pay', 'review']);
+
+function act(b, staff) {
+  const type = b.type;
+  if (!staff && !GUEST.has(type)) throw [401, 'Staff PIN required'];
+  switch (type) {
+    case 'place': {
+      const table = clampTable(b.table); if (!table) throw [400, 'Bad table'];
+      if (!Array.isArray(b.items)) throw [400, 'No items'];
+      const items = [];
+      for (const it of b.items.slice(0, 40)) {
+        const m = S.menu.find(x => x.id === it.id);
+        const qty = Math.min(20, parseInt(it.qty, 10) || 0);
+        if (m && m.on && qty > 0) items.push({ id: m.id, name: m.name, price: m.price, qty });
+      }
+      if (!items.length) throw [400, 'Nothing available to order'];
+      S.orders.push({ id: S.nextOrder++, table, items, status: 'new', t: Date.now(), paid: false });
+      break;
+    }
+    case 'call': {
+      const table = clampTable(b.table); if (!table) throw [400, 'Bad table'];
+      if (!S.calls.some(c => c.table === table && !c.done)) S.calls.push({ id: uid(), table, type: 'waiter', t: Date.now(), done: false });
+      break;
+    }
+    case 'pay': {
+      const table = clampTable(b.table); if (!table) throw [400, 'Bad table'];
+      const amount = billFor(table); if (!amount) throw [400, 'Nothing to pay'];
+      const method = ['online', 'cash', 'counter'].includes(b.method) ? b.method : 'counter';
+      if (!S.pays.some(p => p.table === table && p.status === 'pending')) S.pays.push({ id: uid(), table, method, amount, status: 'pending', t: Date.now() });
+      break;
+    }
+    case 'review': {
+      const table = clampTable(b.table); const stars = parseInt(b.stars, 10);
+      if (!table || !(stars >= 1 && stars <= 5)) throw [400, 'Bad review'];
+      S.reviews.push({ id: uid(), table, stars, tags: (Array.isArray(b.tags) ? b.tags : []).slice(0, 4).map(t => str(t, 30)), text: str(b.text, 400), t: Date.now() });
+      break;
+    }
+    case 'advance': { const o = S.orders.find(o => o.id == b.id); if (o) o.status = { new: 'cooking', cooking: 'ready', ready: 'served' }[o.status] || o.status; break; }
+    case 'callDone': { const c = S.calls.find(c => c.id === b.id); if (c) c.done = true; S.calls = S.calls.filter(c => !c.done || Date.now() - c.t < 3600e3); break; }
+    case 'toggle': { const i = S.menu.find(i => i.id === b.id); if (i) i.on = !i.on; break; }
+    case 'del': S.menu = S.menu.filter(i => i.id !== b.id); break;
+    case 'addItem': {
+      const name = str(b.name, 60).trim(), price = Number(b.price);
+      if (!name || !(price >= 0)) throw [400, 'Name and price needed'];
+      S.menu.push({ id: uid(), name, desc: str(b.desc, 80), price, cat: str(b.cat, 30) || 'Mains', emoji: '🍽️', on: true });
+      break;
+    }
+    case 'staff': S.settings.staff = Math.max(0, S.settings.staff + (parseInt(b.delta, 10) || 0)); break;
+    case 'markpaid': {
+      const p = S.pays.find(p => p.id === b.id);
+      if (p) { p.status = 'paid'; S.orders.forEach(o => { if (o.table === p.table) o.paid = true; }); }
+      break;
+    }
+    case 'setting': {
+      const k = b.key, st = S.settings;
+      if (k === 'tables') st.tables = Math.max(1, Math.min(60, parseInt(b.value, 10) || 1));
+      else if (['name', 'wifiName', 'wifiPass', 'googleUrl'].includes(k)) st[k] = str(b.value, 200);
+      break;
+    }
+    case 'clearDone': S.orders = S.orders.filter(o => !(o.paid && o.status === 'served')); break;
+    case 'reset': S = seed(); break;
+    default: throw [400, 'Unknown action'];
+  }
+  save();
+  broadcast();
+}
+
+// ---------- live updates (server-sent events) ----------
+const clients = new Set();
+function send(c) { c.res.write('data: ' + JSON.stringify(viewFor(c.staff, c.table)) + '\n\n'); }
+function broadcast() { clients.forEach(send); }
+setInterval(() => clients.forEach(c => c.res.write(': ping\n\n')), 25000);
+
+// ---------- http ----------
+const hits = new Map();
+setInterval(() => hits.clear(), 60000);
+const limited = ip => { const n = (hits.get(ip) || 0) + 1; hits.set(ip, n); return n > 60; };
+const isStaff = pin => typeof pin === 'string' && pin.length === PIN.length && pin === PIN;
+const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon' };
+
+http.createServer((req, res) => {
+  const url = new URL(req.url, 'http://x');
+  const ip = req.headers['x-forwarded-for'] || req.socket.remoteAddress;
+  const json = (code, obj) => { res.writeHead(code, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }); res.end(JSON.stringify(obj)); };
+
+  if (url.pathname === '/api/state' && req.method === 'GET') {
+    const staff = isStaff(url.searchParams.get('pin'));
+    if (url.searchParams.get('pin') && !staff) return json(401, { error: 'Wrong PIN' });
+    return json(200, viewFor(staff, clampTable(url.searchParams.get('table'))));
+  }
+  if (url.pathname === '/api/events' && req.method === 'GET') {
+    const pin = url.searchParams.get('pin');
+    const c = { res, staff: isStaff(pin), table: clampTable(url.searchParams.get('table')) };
+    if (pin && !c.staff) { res.writeHead(401); return res.end(); }
+    res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store', Connection: 'keep-alive', 'X-Accel-Buffering': 'no' });
+    clients.add(c); send(c);
+    req.on('close', () => clients.delete(c));
+    return;
+  }
+  if (url.pathname === '/api/act' && req.method === 'POST') {
+    if (limited(ip)) return json(429, { error: 'Too many requests, slow down' });
+    let body = '';
+    req.on('data', d => { body += d; if (body.length > 20000) req.destroy(); });
+    req.on('end', () => {
+      try {
+        const b = JSON.parse(body || '{}');
+        act(b, isStaff(b.pin));
+        json(200, viewFor(isStaff(b.pin), clampTable(b.table)));
+      } catch (e) {
+        if (Array.isArray(e)) json(e[0], { error: e[1] });
+        else { console.error(e); json(400, { error: 'Bad request' }); }
+      }
+    });
+    return;
+  }
+  // static
+  let p = url.pathname === '/' || !path.extname(url.pathname) ? '/index.html' : url.pathname;
+  const file = path.join(__dirname, 'public', path.normalize(p).replace(/^(\.\.[\/\\])+/, ''));
+  if (!file.startsWith(path.join(__dirname, 'public'))) { res.writeHead(403); return res.end(); }
+  fs.readFile(file, (err, data) => {
+    if (err) { res.writeHead(404); return res.end('Not found'); }
+    res.writeHead(200, { 'Content-Type': TYPES[path.extname(file)] || 'application/octet-stream' });
+    res.end(data);
+  });
+}).listen(PORT, () => {
+  console.log('TableTap running on port ' + PORT);
+  if (PIN === '1234') console.log('WARNING: using the default staff PIN 1234. Set STAFF_PIN before going live.');
+});
