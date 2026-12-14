@@ -8,11 +8,12 @@ const PIN = String(process.env.STAFF_PIN || '1234');
 const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, 'data');
 const DATA_FILE = path.join(DATA_DIR, 'state.json');
 const TAX = 0.05;
+const TIMEZONE = process.env.TIMEZONE || 'Asia/Kolkata';
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
 
 // ---------- state ----------
 function seed() {
-  const m = (id, name, desc, price, cat, emoji) => ({ id, name, desc, price, cat, emoji, on: true });
+  const m = (id, name, desc, price, cat, emoji) => ({ id, name, desc, price, cat, emoji, on: true, stock: null });
   return {
     menu: [
       m('burger', 'Beef Burger', 'Smash patty, cheddar', 890, 'Mains', '🍔'),
@@ -63,7 +64,7 @@ function viewFor(staff, table) {
 const clampTable = t => { t = parseInt(t, 10); return t >= 1 && t <= S.settings.tables ? t : null; };
 const str = (v, n) => String(v == null ? '' : v).slice(0, n);
 const billFor = t => {
-  const sub = S.orders.filter(o => o.table === t && !o.paid).reduce((a, o) => a + o.items.reduce((x, i) => x + i.qty * i.price, 0), 0);
+  const sub = S.orders.filter(o => o.table === t && !o.paid && o.status !== 'cancelled').reduce((a, o) => a + o.items.reduce((x, i) => x + i.qty * i.price, 0), 0);
   return sub + Math.round(sub * TAX);
 };
 const GUEST = new Set(['place', 'call', 'pay', 'review']);
@@ -82,7 +83,16 @@ function act(b, staff) {
         if (m && m.on && qty > 0) items.push({ id: m.id, name: m.name, price: m.price, qty });
       }
       if (!items.length) throw [400, 'Nothing available to order'];
-      S.orders.push({ id: S.nextOrder++, table, items, status: 'new', t: Date.now(), paid: false });
+      // check stock for every line first, so an order is never half taken
+      for (const it of items) {
+        const m = S.menu.find(x => x.id === it.id);
+        if (m.stock != null && it.qty > m.stock) throw [409, m.stock > 0 ? `Only ${m.stock} ${m.name} left` : `${m.name} is sold out`];
+      }
+      for (const it of items) {
+        const m = S.menu.find(x => x.id === it.id);
+        if (m.stock != null) m.stock -= it.qty;
+      }
+      S.orders.push({ id: S.nextOrder++, table, items, status: 'new', t: Date.now(), paid: false, paidAt: null, payMethod: null });
       break;
     }
     case 'call': {
@@ -116,7 +126,10 @@ function act(b, staff) {
     case 'staff': S.settings.staff = Math.max(0, S.settings.staff + (parseInt(b.delta, 10) || 0)); break;
     case 'markpaid': {
       const p = S.pays.find(p => p.id === b.id);
-      if (p) { p.status = 'paid'; S.orders.forEach(o => { if (o.table === p.table) o.paid = true; }); }
+      if (p) {
+        p.status = 'paid';
+        S.orders.forEach(o => { if (o.table === p.table && !o.paid && o.status !== 'cancelled') { o.paid = true; o.paidAt = Date.now(); o.payMethod = p.method; } });
+      }
       break;
     }
     case 'setting': {
@@ -125,7 +138,30 @@ function act(b, staff) {
       else if (['name', 'wifiName', 'wifiPass', 'googleUrl'].includes(k)) st[k] = str(b.value, 200);
       break;
     }
-    case 'clearDone': S.orders = S.orders.filter(o => !(o.paid && o.status === 'served')); break;
+    case 'cancel': {
+      // orders are never deleted; a cancelled order stays in the record and its stock goes back
+      const o = S.orders.find(o => o.id == b.id);
+      if (o && !o.paid && o.status !== 'cancelled' && o.status !== 'served') {
+        o.status = 'cancelled';
+        o.items.forEach(i => { const m = S.menu.find(x => x.id === i.id); if (m && m.stock != null) m.stock += i.qty; });
+      }
+      break;
+    }
+    case 'setStock': {
+      const m = S.menu.find(i => i.id === b.id); if (!m) break;
+      if (b.stock === null || b.stock === '') m.stock = null;
+      else {
+        const n = parseInt(b.stock, 10);
+        if (!(n >= 0)) throw [400, 'Stock must be 0 or more'];
+        m.stock = Math.min(9999, n);
+      }
+      break;
+    }
+    case 'restock': {
+      const m = S.menu.find(i => i.id === b.id); if (!m) break;
+      m.stock = Math.max(0, (m.stock == null ? 0 : m.stock) + (parseInt(b.delta, 10) || 0));
+      break;
+    }
     case 'reset': S = seed(); break;
     default: throw [400, 'Unknown action'];
   }
@@ -181,8 +217,22 @@ http.createServer((req, res) => {
     });
     return;
   }
+  // order record as a spreadsheet file (staff only)
+  if (url.pathname === '/api/orders.csv' && req.method === 'GET') {
+    if (!isStaff(url.searchParams.get('pin'))) return json(401, { error: 'Staff PIN required' });
+    const esc = v => { const s = String(v == null ? '' : v); return /[",\r\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s; };
+    const when = t => t ? new Date(t).toLocaleString('en-IN', { timeZone: TIMEZONE }) : '';
+    const rows = [['Order', 'Placed', 'Table', 'Items', 'Subtotal', 'Tax', 'Total', 'Status', 'Paid', 'Paid at', 'Payment']];
+    for (const o of S.orders) {
+      const sub = o.items.reduce((a, i) => a + i.qty * i.price, 0);
+      const tax = Math.round(sub * TAX);
+      rows.push([o.id, when(o.t), o.table, o.items.map(i => i.qty + 'x ' + i.name).join('; '), sub, tax, sub + tax, o.status, o.paid ? 'Yes' : 'No', when(o.paidAt), o.payMethod || '']);
+    }
+    res.writeHead(200, { 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': 'attachment; filename="orders.csv"', 'Cache-Control': 'no-store' });
+    return res.end('﻿' + rows.map(r => r.map(esc).join(',')).join('\r\n'));
+  }
   // static
-  let p = url.pathname === '/' || !path.extname(url.pathname) ? '/index.html' : url.pathname;
+  let p =url.pathname === '/' || !path.extname(url.pathname) ? '/index.html' : url.pathname;
   const file = path.join(__dirname, 'public', path.normalize(p).replace(/^(\.\.[\/\\])+/, ''));
   if (!file.startsWith(path.join(__dirname, 'public'))) { res.writeHead(403); return res.end(); }
   fs.readFile(file, (err, data) => {
