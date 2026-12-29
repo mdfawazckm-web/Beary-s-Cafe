@@ -1,0 +1,8 @@
+{
+  "name": "tabletap",
+  "version": "1.0.0",
+  "description": "QR table ordering for restaurants",
+  "main": "server.js",
+  "scripts": { "start": "node server.js" },
+  "engines": { "node": ">=18" }
+}
