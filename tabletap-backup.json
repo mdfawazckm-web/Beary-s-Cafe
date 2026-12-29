@@ -1,0 +1,173 @@
+{
+  "menu": [
+    {
+      "id": "burger",
+      "name": "Beef Burger",
+      "desc": "Smash patty, cheddar",
+      "price": 890,
+      "cat": "Mains",
+      "emoji": "🍔",
+      "on": true,
+      "stock": null
+    },
+    {
+      "id": "karahi",
+      "name": "Chicken Karahi",
+      "desc": "Half portion",
+      "price": 1450,
+      "cat": "Mains",
+      "emoji": "🍛",
+      "on": true,
+      "stock": null
+    },
+    {
+      "id": "biryani",
+      "name": "Biryani",
+      "desc": "Slow-cooked, raita on the side",
+      "price": 780,
+      "cat": "Mains",
+      "emoji": "🍚",
+      "on": true,
+      "stock": null
+    },
+    {
+      "id": "pizza",
+      "name": "Pizza Fajita",
+      "desc": "Thin crust, 10 inch",
+      "price": 1190,
+      "cat": "Mains",
+      "emoji": "🍕",
+      "on": true,
+      "stock": null
+    },
+    {
+      "id": "seekh",
+      "name": "Seekh Roll",
+      "desc": "Chutney, crisp onions",
+      "price": 590,
+      "cat": "Rolls",
+      "emoji": "🌯",
+      "on": true,
+      "stock": null
+    },
+    {
+      "id": "paratha",
+      "name": "Chicken Paratha Roll",
+      "desc": "Garlic mayo, pickled chilli",
+      "price": 540,
+      "cat": "Rolls",
+      "emoji": "🥙",
+      "on": true,
+      "stock": null
+    },
+    {
+      "id": "lemonade",
+      "name": "Mint Lemonade",
+      "desc": "Fresh and chilled",
+      "price": 290,
+      "cat": "Drinks",
+      "emoji": "🍹",
+      "on": true,
+      "stock": null
+    },
+    {
+      "id": "lassi",
+      "name": "Sweet Lassi",
+      "desc": "Thick, served cold",
+      "price": 320,
+      "cat": "Drinks",
+      "emoji": "🥛",
+      "on": true,
+      "stock": null
+    },
+    {
+      "id": "cooler",
+      "name": "Peach Cooler",
+      "desc": "Iced tea, peach, lime",
+      "price": 260,
+      "cat": "Drinks",
+      "emoji": "🧃",
+      "on": true,
+      "stock": null
+    },
+    {
+      "id": "jamun",
+      "name": "Gulab Jamun",
+      "desc": "Two pieces, warm",
+      "price": 350,
+      "cat": "Sweet",
+      "emoji": "🍮",
+      "on": true,
+      "stock": null
+    }
+  ],
+  "orders": [
+    {
+      "id": 1,
+      "table": 1,
+      "items": [
+        {
+          "id": "jamun",
+          "name": "Gulab Jamun",
+          "price": 350,
+          "qty": 3
+        }
+      ],
+      "status": "served",
+      "t": 1798555315026,
+      "paid": true,
+      "paidAt": 1798555493460,
+      "payMethod": "cash",
+      "customer": {
+        "name": "Mohammed Favaz",
+        "phone": "9611074027",
+        "dob": ""
+      }
+    }
+  ],
+  "calls": [],
+  "pays": [
+    {
+      "id": "my8thzbnky30",
+      "table": 1,
+      "method": "cash",
+      "amount": 1103,
+      "status": "paid",
+      "t": 1798555486739,
+      "paidAt": 1798555493460,
+      "orderIds": [
+        1
+      ],
+      "customer": {
+        "name": "Mohammed Favaz",
+        "phone": "9611074027"
+      },
+      "stamped": true,
+      "billSent": true
+    }
+  ],
+  "reviews": [],
+  "customers": {
+    "9611074027": {
+      "phone": "9611074027",
+      "name": "Mohammed Favaz",
+      "stamps": 1,
+      "rewards": [],
+      "lastVisit": 1798555493461
+    }
+  },
+  "inventory": [],
+  "settings": {
+    "name": "My Restaurant",
+    "wifiName": "Guest_Dining",
+    "wifiPass": "welcome2table",
+    "googleUrl": "",
+    "staff": 5,
+    "tables": 10,
+    "upi": "",
+    "upiName": "",
+    "qrImage": "",
+    "ownerPhone": ""
+  },
+  "nextOrder": 2
+}
